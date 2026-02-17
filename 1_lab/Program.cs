@@ -1,31 +1,46 @@
 using System;
 using System.Threading;
 
-var colors = new[] { ConsoleColor.White, ConsoleColor.Red, ConsoleColor.Blue, ConsoleColor.Green };
-var lockObj = new object();
+var t1 = new Thread(PrintFirst);
+var t2 = new Thread(PrintSecond);
+var t3 = new Thread(PrintThird);
 
-var t1 = new Thread(() => PrintMessages(1, colors, lockObj));
-var t2 = new Thread(() => PrintMessages(2, colors, lockObj));
-var t3 = new Thread(() => PrintMessages(3, colors, lockObj));
+t1.Priority = ThreadPriority.Highest;
+t2.Priority = ThreadPriority.Normal;
+t3.Priority = ThreadPriority.Normal;
 
 t1.Start();
 t2.Start();
 t3.Start();
 
-t1.Join();
-t2.Join();
-t3.Join();
+
 
 Console.ResetColor();
 
-static void PrintMessages(int threadNum, ConsoleColor[] colors, object lockObj)
+static void PrintFirst()
 {
-    for (int i = 0; i < 1000; i++)
+    for (int i = 0; i < 10000; i++)
     {
-        lock (lockObj)
-        {
-            Console.ForegroundColor = colors[threadNum];
-            Console.WriteLine($"Я поток {threadNum}");
-        }
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("Я 1 поток");
+    }
+
+}
+
+static void PrintSecond()
+{
+    for (int i = 0; i < 10000; i++)
+    {
+            Console.ForegroundColor = ConsoleColor.Blue;
+            Console.WriteLine("Я 2 поток");
+    }
+}
+
+static void PrintThird()
+{
+    for (int i = 0; i < 10000; i++)
+    {
+            Console.ForegroundColor = ConsoleColor.Green;
+            Console.WriteLine("Я 3 поток");
     }
 }
