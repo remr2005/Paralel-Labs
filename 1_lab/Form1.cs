@@ -4,240 +4,182 @@ using System.Windows.Forms;
 
 namespace Lab1
 {
-    public partial class Form1 : Form
+#pragma warning disable 0618
+    public class Form1 : Form
     {
-        // Глобальная переменная (по заданию)
-        private int _counter;
-        private readonly object _counterLock = new object();
-
-        private Thread _thread1; // увеличивает
-        private Thread _thread2; // уменьшает
-
-        private volatile bool _run1 = true;
-        private volatile bool _run2 = true;
+        int counter = 0;
+        Thread t1, t2;
+        Label lbl;
 
         public Form1()
         {
-            InitializeComponent();
-            _counter = 0;
-            CreateThreads();
+            Text = "Лаб 1 — Thread";
+            Size = new System.Drawing.Size(540, 220);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+
+            lbl = new Label { Text = "0", Location = new System.Drawing.Point(12, 10), AutoSize = true, Font = new System.Drawing.Font("Arial", 14F) };
+            Controls.Add(lbl);
+
+            int y = 40;
+            AddRow("Поток 1 (++)", y, out Button start1, out Button susp1, out Button res1, out Button join1, out Button abort1, out Button intr1);
+            start1.Click += btn1Start_Click;
+            susp1.Click += btn1Suspend_Click;
+            res1.Click += btn1Resume_Click;
+            join1.Click += btn1Join_Click;
+            abort1.Click += btn1Abort_Click;
+            intr1.Click += btn1Interrupt_Click;
+
+            y = 95;
+            AddRow("Поток 2 (--)", y, out Button start2, out Button susp2, out Button res2, out Button join2, out Button abort2, out Button intr2);
+            start2.Click += btn2Start_Click;
+            susp2.Click += btn2Suspend_Click;
+            res2.Click += btn2Resume_Click;
+            join2.Click += btn2Join_Click;
+            abort2.Click += btn2Abort_Click;
+            intr2.Click += btn2Interrupt_Click;
+
+            var btnReset = new Button { Text = "Сброс", Location = new System.Drawing.Point(12, 150), Size = new System.Drawing.Size(60, 25) };
+            btnReset.Click += btnReset_Click;
+            Controls.Add(btnReset);
         }
 
-        private void CreateThreads()
+        void AddRow(string title, int y, out Button start, out Button susp, out Button res, out Button join, out Button abort, out Button intr)
         {
-            if (_thread1 == null || !_thread1.IsAlive)
-                _thread1 = new Thread(WorkerIncrease) { Name = "Поток 1 (++)" };
-            if (_thread2 == null || !_thread2.IsAlive)
-                _thread2 = new Thread(WorkerDecrease) { Name = "Поток 2 (--)" };
+            var grp = new GroupBox { Text = title, Location = new System.Drawing.Point(12, y), Size = new System.Drawing.Size(520, 55) };
+            int x = 8;
+            start = Btn(grp, ref x, 20, "Start");
+            susp = Btn(grp, ref x, 20, "Suspend");
+            res = Btn(grp, ref x, 20, "Resume");
+            x = 8;
+            join = Btn(grp, ref x, 38, "Join");
+            abort = Btn(grp, ref x, 38, "Abort");
+            intr = Btn(grp, ref x, 38, "Interrupt");
+            Controls.Add(grp);
         }
 
-        private void WorkerIncrease()
+        Button Btn(Control parent, ref int x, int y, string text)
         {
-            while (_run1)
-            {
-                try
-                {
-                    lock (_counterLock)
-                    {
-                        _counter++;
-                        UpdateLabel();
-                    }
-                    Thread.Sleep(50);
-                }
-                catch (ThreadInterruptedException)
-                {
-                    SafeAppendLog("Поток 1: получен Interrupt");
-                }
-                catch (ThreadAbortException)
-                {
-                    SafeAppendLog("Поток 1: Abort");
-                    Thread.ResetAbort();
-                    return;
-                }
-            }
+            var b = new Button();
+            b.Text = text;
+            b.Bounds = new System.Drawing.Rectangle(x, y, 80, 24);
+            parent.Controls.Add(b);
+            x += 84;
+            return b;
         }
 
-        private void WorkerDecrease()
+        // Поток 1 — просто функция, передаём по имени
+        void Work1()
         {
-            while (_run2)
-            {
-                try
-                {
-                    lock (_counterLock)
-                    {
-                        _counter--;
-                        UpdateLabel();
-                    }
-                    Thread.Sleep(50);
-                }
-                catch (ThreadInterruptedException)
-                {
-                    SafeAppendLog("Поток 2: получен Interrupt");
-                }
-                catch (ThreadAbortException)
-                {
-                    SafeAppendLog("Поток 2: Abort");
-                    Thread.ResetAbort();
-                    return;
-                }
-            }
-        }
-
-        private void UpdateLabel()
-        {
-            if (lblValue.InvokeRequired)
-                lblValue.Invoke(new Action(UpdateLabel));
-            else
-                lblValue.Text = _counter.ToString();
-        }
-
-        private void SafeAppendLog(string text)
-        {
-            if (txtLog.InvokeRequired)
-                txtLog.Invoke(new Action<string>(s => txtLog.AppendText(s + "\r\n")), text);
-            else
-                txtLog.AppendText(text + "\r\n");
-        }
-
-        // --- Поток 1 ---
-#pragma warning disable 0618
-        private void btn1Start_Click(object sender, EventArgs e)
-        {
-            _run1 = true;
-            if (_thread1 == null || !_thread1.IsAlive)
-                _thread1 = new Thread(WorkerIncrease) { Name = "Поток 1 (++)" };
-            _thread1.Start();
-            SafeAppendLog("Поток 1: Start()");
-        }
-
-        private void btn1Suspend_Click(object sender, EventArgs e)
-        {
-            if (_thread1 != null && _thread1.IsAlive)
-            {
-                _thread1.Suspend();
-                SafeAppendLog("Поток 1: Suspend()");
-            }
-        }
-
-        private void btn1Resume_Click(object sender, EventArgs e)
-        {
-            if (_thread1 != null && _thread1.IsAlive)
-            {
-                _thread1.Resume();
-                SafeAppendLog("Поток 1: Resume()");
-            }
-        }
-
-        private void btn1Join_Click(object sender, EventArgs e)
-        {
-            if (_thread1 != null && _thread1.IsAlive)
-            {
-                SafeAppendLog("Поток 1: Join() — форма заблокируется до завершения потока");
-                _thread1.Join();
-                SafeAppendLog("Поток 1: Join() завершён");
-            }
-        }
-
-        private void btn1Abort_Click(object sender, EventArgs e)
-        {
-            if (_thread1 != null && _thread1.IsAlive)
-            {
-                _thread1.Abort();
-                SafeAppendLog("Поток 1: Abort()");
-            }
-        }
-
-        private void btn1Interrupt_Click(object sender, EventArgs e)
-        {
-            if (_thread1 != null && _thread1.IsAlive)
-            {
-                _thread1.Interrupt();
-                SafeAppendLog("Поток 1: Interrupt()");
-            }
-        }
-
-        // --- Поток 2 ---
-        private void btn2Start_Click(object sender, EventArgs e)
-        {
-            _run2 = true;
-            if (_thread2 == null || !_thread2.IsAlive)
-                _thread2 = new Thread(WorkerDecrease) { Name = "Поток 2 (--)" };
-            _thread2.Start();
-            SafeAppendLog("Поток 2: Start()");
-        }
-
-        private void btn2Suspend_Click(object sender, EventArgs e)
-        {
-            if (_thread2 != null && _thread2.IsAlive)
-            {
-                _thread2.Suspend();
-                SafeAppendLog("Поток 2: Suspend()");
-            }
-        }
-
-        private void btn2Resume_Click(object sender, EventArgs e)
-        {
-            if (_thread2 != null && _thread2.IsAlive)
-            {
-                _thread2.Resume();
-                SafeAppendLog("Поток 2: Resume()");
-            }
-        }
-
-        private void btn2Join_Click(object sender, EventArgs e)
-        {
-            if (_thread2 != null && _thread2.IsAlive)
-            {
-                SafeAppendLog("Поток 2: Join() — форма заблокируется");
-                _thread2.Join();
-                SafeAppendLog("Поток 2: Join() завершён");
-            }
-        }
-
-        private void btn2Abort_Click(object sender, EventArgs e)
-        {
-            if (_thread2 != null && _thread2.IsAlive)
-            {
-                _thread2.Abort();
-                SafeAppendLog("Поток 2: Abort()");
-            }
-        }
-
-        private void btn2Interrupt_Click(object sender, EventArgs e)
-        {
-            if (_thread2 != null && _thread2.IsAlive)
-            {
-                _thread2.Interrupt();
-                SafeAppendLog("Поток 2: Interrupt()");
-            }
-        }
-#pragma warning restore 0618
-
-        private void btnReset_Click(object sender, EventArgs e)
-        {
-            _run1 = false;
-            _run2 = false;
             try
             {
-                if (_thread1 != null && _thread1.IsAlive) _thread1.Abort();
-                if (_thread2 != null && _thread2.IsAlive) _thread2.Abort();
+                while (true)
+                {
+                    counter++;
+                    UpdateLabel();
+                    Thread.Sleep(80);
+                }
             }
-            catch { }
-            _thread1 = null;
-            _thread2 = null;
-            CreateThreads();
-            lock (_counterLock) { _counter = 0; }
-            lblValue.Text = "0";
-            txtLog.Clear();
-            SafeAppendLog("Счётчик и потоки сброшены.");
+            catch (ThreadAbortException) { }
+            catch (ThreadInterruptedException) { }
         }
 
-        protected override void OnFormClosing(FormClosingEventArgs e)
+        // Поток 2 — просто функция
+        void Work2()
         {
-            _run1 = false;
-            _run2 = false;
-            try { _thread1?.Abort(); _thread2?.Abort(); } catch { }
-            base.OnFormClosing(e);
+            try
+            {
+                while (true)
+                {
+                    counter--;
+                    UpdateLabel();
+                    Thread.Sleep(80);
+                }
+            }
+            catch (ThreadAbortException) { }
+            catch (ThreadInterruptedException) { }
+        }
+
+        void UpdateLabel()
+        {
+            if (lbl.InvokeRequired)
+                lbl.Invoke(new MethodInvoker(UpdateLabel));
+            else
+                lbl.Text = counter.ToString();
+        }
+
+        void btn1Start_Click(object sender, EventArgs e)
+        {
+            t1 = new Thread(Work1);
+            t1.Start();
+        }
+
+        void btn1Suspend_Click(object sender, EventArgs e)
+        {
+            if (t1 != null && t1.IsAlive) t1.Suspend();
+        }
+
+        void btn1Resume_Click(object sender, EventArgs e)
+        {
+            if (t1 != null && t1.IsAlive) t1.Resume();
+        }
+
+        void btn1Join_Click(object sender, EventArgs e)
+        {
+            if (t1 != null && t1.IsAlive) t1.Join();
+        }
+
+        void btn1Abort_Click(object sender, EventArgs e)
+        {
+            if (t1 != null && t1.IsAlive) t1.Abort();
+        }
+
+        void btn1Interrupt_Click(object sender, EventArgs e)
+        {
+            if (t1 != null && t1.IsAlive) t1.Interrupt();
+        }
+
+        void btn2Start_Click(object sender, EventArgs e)
+        {
+            t2 = new Thread(Work2);
+            t2.Start();
+        }
+
+        void btn2Suspend_Click(object sender, EventArgs e)
+        {
+            if (t2 != null && t2.IsAlive) t2.Suspend();
+        }
+
+        void btn2Resume_Click(object sender, EventArgs e)
+        {
+            if (t2 != null && t2.IsAlive) t2.Resume();
+        }
+
+        void btn2Join_Click(object sender, EventArgs e)
+        {
+            if (t2 != null && t2.IsAlive) t2.Join();
+        }
+
+        void btn2Abort_Click(object sender, EventArgs e)
+        {
+            if (t2 != null && t2.IsAlive) t2.Abort();
+        }
+
+        void btn2Interrupt_Click(object sender, EventArgs e)
+        {
+            if (t2 != null && t2.IsAlive) t2.Interrupt();
+        }
+
+        void btnReset_Click(object sender, EventArgs e)
+        {
+            counter = 0;
+            lbl.Text = "0";
+            try
+            {
+                if (t1 != null && t1.IsAlive) t1.Abort();
+                if (t2 != null && t2.IsAlive) t2.Abort();
+            }
+            catch { }
         }
     }
+#pragma warning restore 0618
 }
