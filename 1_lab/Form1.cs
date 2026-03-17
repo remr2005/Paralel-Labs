@@ -4,7 +4,6 @@ using System.Windows.Forms;
 
 namespace Lab1
 {
-#pragma warning disable 0618
     public class Form1 : Form
     {
         int counter = 0;
@@ -181,5 +180,4 @@ namespace Lab1
             catch { }
         }
     }
-#pragma warning restore 0618
 }
