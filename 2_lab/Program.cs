@@ -1,6 +1,10 @@
 using System;
 using System.Threading;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 Thread th1, th2, th3;
+
+Process.GetCurrentProcess().ProcessorAffinity = (IntPtr)1; 
 
 th1 = new Thread(Print1);
 th2 = new Thread(Print2);
@@ -31,11 +35,12 @@ void Print3()
 
 void PrintAll(string msg, ConsoleColor color)
 {
+    double x = 0;
     for (int i = 0; i < 10000;  i++)
     {
+        for (int j = 0; j < 10000; j++){x += Math.Sqrt(j) * Math.Pow(j, 2);}
         Console.ForegroundColor = color;
         Console.WriteLine(msg);
+        Console.ResetColor();
     }
-
-    Console.ResetColor();
 }
