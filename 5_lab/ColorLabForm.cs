@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -26,6 +27,8 @@ namespace Lab5ColorCompare
         private readonly Button loadImageButton = new Button();
 
         private Bitmap originalBitmap;
+        private CancellationTokenSource renderCts = new CancellationTokenSource();
+        private int renderVersion = 0;
 
         public ColorLabForm()
         {
@@ -38,8 +41,7 @@ namespace Lab5ColorCompare
 
             BuildUi();
             originalBitmap = BuildDefaultImage(900, 620);
-            pictureBox.Image = (Bitmap)originalBitmap.Clone();
-            RenderCurrentMode();
+            QueueRender();
         }
 
         private void BuildUi()
@@ -151,22 +153,22 @@ namespace Lab5ColorCompare
                         originalBitmap.Dispose();
                         originalBitmap = new Bitmap(loaded);
                     }
-                    RenderCurrentMode();
+                    QueueRender();
                 }
             }
         }
 
         private void OnSliderChanged(object sender, EventArgs e)
         {
-            RenderCurrentMode();
+            QueueRender();
         }
 
         private void OnModeChanged(object sender, EventArgs e)
         {
-            RenderCurrentMode();
+            QueueRender();
         }
 
-        private void RenderCurrentMode()
+        private void QueueRender()
         {
             if (originalBitmap == null)
             {
@@ -180,23 +182,73 @@ namespace Lab5ColorCompare
             byte r = (byte)rTrack.Value;
             byte g = (byte)gTrack.Value;
             byte b = (byte)bTrack.Value;
+            bool useSingleThread = singleMode.Checked;
 
-            Stopwatch sw = Stopwatch.StartNew();
-            Bitmap result = singleMode.Checked
-                ? ApplySingleThread(originalBitmap, r, g, b)
-                : ApplyMultiThread(originalBitmap, r, g, b);
-            sw.Stop();
+            int version = Interlocked.Increment(ref renderVersion);
+            CancellationTokenSource oldCts = renderCts;
+            renderCts = new CancellationTokenSource();
+            oldCts.Cancel();
+            oldCts.Dispose();
 
-            Image old = pictureBox.Image;
-            pictureBox.Image = result;
-            if (old != null)
+            CancellationToken token = renderCts.Token;
+            Bitmap sourceSnapshot = new Bitmap(originalBitmap);
+            int sourceWidth = sourceSnapshot.Width;
+            int sourceHeight = sourceSnapshot.Height;
+            elapsedLabel.Text = "Обработка...";
+
+            Task.Run(() =>
             {
-                old.Dispose();
-            }
+                Bitmap result = null;
+                Stopwatch sw = Stopwatch.StartNew();
+                try
+                {
+                    result = useSingleThread
+                        ? ApplySingleThread(sourceSnapshot, r, g, b)
+                        : ApplyMultiThread(sourceSnapshot, r, g, b);
+                    sw.Stop();
 
-            elapsedLabel.Text =
-                "Время: " + sw.ElapsedMilliseconds + " ms\n" +
-                "Размер: " + originalBitmap.Width + "x" + originalBitmap.Height;
+                    if (token.IsCancellationRequested)
+                    {
+                        result.Dispose();
+                        return;
+                    }
+
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (token.IsCancellationRequested || version != renderVersion)
+                            {
+                                result.Dispose();
+                                return;
+                            }
+
+                            Image old = pictureBox.Image;
+                            pictureBox.Image = result;
+                            if (old != null)
+                            {
+                                old.Dispose();
+                            }
+
+                            elapsedLabel.Text =
+                                "Время: " + sw.ElapsedMilliseconds + " ms\n" +
+                                "Размер: " + sourceWidth + "x" + sourceHeight;
+                        });
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        result.Dispose();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        result.Dispose();
+                    }
+                }
+                finally
+                {
+                    sourceSnapshot.Dispose();
+                }
+            }, token);
         }
 
         private static Bitmap ApplySingleThread(Bitmap source, byte rScale, byte gScale, byte bScale)
@@ -304,6 +356,9 @@ namespace Lab5ColorCompare
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            renderCts.Cancel();
+            renderCts.Dispose();
+
             Image old = pictureBox.Image;
             if (old != null)
             {
