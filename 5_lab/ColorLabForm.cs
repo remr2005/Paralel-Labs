@@ -19,16 +19,13 @@ namespace Lab5ColorCompare
         private readonly Label rLabel = new Label();
         private readonly Label gLabel = new Label();
         private readonly Label bLabel = new Label();
-        private readonly Label modeLabel = new Label();
         private readonly Label elapsedLabel = new Label();
-        private readonly Label hintLabel = new Label();
-        private readonly RadioButton singleMode = new RadioButton();
-        private readonly RadioButton multiMode = new RadioButton();
         private readonly Button loadImageButton = new Button();
 
         private Bitmap originalBitmap;
-        private CancellationTokenSource renderCts = new CancellationTokenSource();
-        private int renderVersion = 0;
+        private readonly object renderLock = new object();
+        private bool isRendering = false;
+        private bool renderQueued = false;
 
         public ColorLabForm()
         {
@@ -104,35 +101,14 @@ namespace Lab5ColorCompare
             bTrack.Scroll += OnSliderChanged;
             controlsPanel.Controls.Add(bTrack);
 
-            modeLabel.Left = panelX;
-            modeLabel.Top = 252;
-            modeLabel.Width = 250;
-            modeLabel.Text = "Режим обработки:";
-            controlsPanel.Controls.Add(modeLabel);
-
-            singleMode.Left = panelX;
-            singleMode.Top = 282;
-            singleMode.Width = 250;
-            singleMode.Text = "Single thread";
-            singleMode.Checked = true;
-            singleMode.CheckedChanged += OnModeChanged;
-            controlsPanel.Controls.Add(singleMode);
-
-            multiMode.Left = panelX;
-            multiMode.Top = 312;
-            multiMode.Width = 250;
-            multiMode.Text = "Multi thread (Parallel.For)";
-            multiMode.CheckedChanged += OnModeChanged;
-            controlsPanel.Controls.Add(multiMode);
-
             elapsedLabel.Left = panelX;
-            elapsedLabel.Top = 360;
+            elapsedLabel.Top = 252;
             elapsedLabel.Width = 250;
-            elapsedLabel.Height = 40;
+            elapsedLabel.Height = 108;
             controlsPanel.Controls.Add(elapsedLabel);
 
             loadImageButton.Left = panelX;
-            loadImageButton.Top = 408;
+            loadImageButton.Top = 336;
             loadImageButton.Width = 250;
             loadImageButton.Height = 35;
             loadImageButton.Text = "Загрузить картинку";
@@ -163,11 +139,6 @@ namespace Lab5ColorCompare
             QueueRender();
         }
 
-        private void OnModeChanged(object sender, EventArgs e)
-        {
-            QueueRender();
-        }
-
         private void QueueRender()
         {
             if (originalBitmap == null)
@@ -182,144 +153,316 @@ namespace Lab5ColorCompare
             byte r = (byte)rTrack.Value;
             byte g = (byte)gTrack.Value;
             byte b = (byte)bTrack.Value;
-            bool useSingleThread = singleMode.Checked;
-
-            int version = Interlocked.Increment(ref renderVersion);
-            CancellationTokenSource oldCts = renderCts;
-            renderCts = new CancellationTokenSource();
-            oldCts.Cancel();
-            oldCts.Dispose();
-
-            CancellationToken token = renderCts.Token;
             Bitmap sourceSnapshot = new Bitmap(originalBitmap);
             int sourceWidth = sourceSnapshot.Width;
             int sourceHeight = sourceSnapshot.Height;
-            elapsedLabel.Text = "Обработка...";
+
+            lock (renderLock)
+            {
+                if (isRendering)
+                {
+                    renderQueued = true;
+                    sourceSnapshot.Dispose();
+                    return;
+                }
+                isRendering = true;
+            }
+
+            elapsedLabel.Text = "Обработка: Parallel.For...";
 
             Task.Run(() =>
             {
-                Bitmap result = null;
-                Stopwatch sw = Stopwatch.StartNew();
                 try
                 {
-                    result = useSingleThread
-                        ? ApplySingleThread(sourceSnapshot, r, g, b)
-                        : ApplyMultiThread(sourceSnapshot, r, g, b);
-                    sw.Stop();
+                    PreparedSource prepared = PrepareSource(sourceSnapshot);
 
-                    if (token.IsCancellationRequested)
-                    {
-                        result.Dispose();
-                        return;
-                    }
+                    Stopwatch parallelSw = Stopwatch.StartNew();
+                    byte[] parallelBytes = ProcessPixels(prepared.SourceBytes, prepared.Width, prepared.Height, prepared.Stride, r, g, b, true);
+                    parallelSw.Stop();
 
+                    Bitmap parallelResult = BuildBitmapFromBytes(prepared.Width, prepared.Height, parallelBytes);
                     try
                     {
                         BeginInvoke((MethodInvoker)delegate
                         {
-                            if (token.IsCancellationRequested || version != renderVersion)
-                            {
-                                result.Dispose();
-                                return;
-                            }
-
                             Image old = pictureBox.Image;
-                            pictureBox.Image = result;
+                            pictureBox.Image = parallelResult;
                             if (old != null)
                             {
                                 old.Dispose();
                             }
 
                             elapsedLabel.Text =
-                                "Время: " + sw.ElapsedMilliseconds + " ms\n" +
+                                "Parallel.For: " + parallelSw.ElapsedMilliseconds + " ms\n" +
                                 "Размер: " + sourceWidth + "x" + sourceHeight;
                         });
                     }
                     catch (ObjectDisposedException)
                     {
-                        result.Dispose();
+                        parallelResult.Dispose();
                     }
                     catch (InvalidOperationException)
                     {
-                        result.Dispose();
+                        parallelResult.Dispose();
+                    }
+
+                    Stopwatch rawThreadsSw = Stopwatch.StartNew();
+                    byte[] rawThreadsBytes = ProcessPixelsRawThreads(prepared.SourceBytes, prepared.Width, prepared.Height, prepared.Stride, r, g, b);
+                    rawThreadsSw.Stop();
+
+                    Bitmap rawThreadsResult = BuildBitmapFromBytes(prepared.Width, prepared.Height, rawThreadsBytes);
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            Image old = pictureBox.Image;
+                            pictureBox.Image = rawThreadsResult;
+                            if (old != null)
+                            {
+                                old.Dispose();
+                            }
+
+                            elapsedLabel.Text =
+                                "Parallel.For: " + parallelSw.ElapsedMilliseconds + " ms\n" +
+                                "Raw threads: " + rawThreadsSw.ElapsedMilliseconds + " ms\n" +
+                                "Размер: " + sourceWidth + "x" + sourceHeight;
+                        });
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        rawThreadsResult.Dispose();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        rawThreadsResult.Dispose();
+                    }
+
+                    Stopwatch singleSw = Stopwatch.StartNew();
+                    byte[] singleBytes = ProcessPixels(prepared.SourceBytes, prepared.Width, prepared.Height, prepared.Stride, r, g, b, false);
+                    singleSw.Stop();
+
+                    Bitmap singleResult = BuildBitmapFromBytes(prepared.Width, prepared.Height, singleBytes);
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            Image old = pictureBox.Image;
+                            pictureBox.Image = singleResult;
+                            if (old != null)
+                            {
+                                old.Dispose();
+                            }
+
+                            elapsedLabel.Text =
+                                "Parallel.For: " + parallelSw.ElapsedMilliseconds + " ms\n" +
+                                "Raw threads: " + rawThreadsSw.ElapsedMilliseconds + " ms\n" +
+                                "Single: " + singleSw.ElapsedMilliseconds + " ms\n" +
+                                "S-P: " + (singleSw.ElapsedMilliseconds - parallelSw.ElapsedMilliseconds) + " ms\n" +
+                                "S-R: " + (singleSw.ElapsedMilliseconds - rawThreadsSw.ElapsedMilliseconds) + " ms\n" +
+                                "Размер: " + sourceWidth + "x" + sourceHeight;
+                        });
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        singleResult.Dispose();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        singleResult.Dispose();
                     }
                 }
                 finally
                 {
                     sourceSnapshot.Dispose();
+
+                    bool shouldRenderAgain = false;
+                    lock (renderLock)
+                    {
+                        isRendering = false;
+                        if (renderQueued)
+                        {
+                            renderQueued = false;
+                            shouldRenderAgain = true;
+                        }
+                    }
+
+                    if (shouldRenderAgain)
+                    {
+                        try
+                        {
+                            BeginInvoke((MethodInvoker)delegate
+                            {
+                                QueueRender();
+                            });
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                    }
                 }
-            }, token);
+            });
         }
 
         private static Bitmap ApplySingleThread(Bitmap source, byte rScale, byte gScale, byte bScale)
         {
+            // Single mode: обрабатываем все пиксели последовательно (одним потоком).
             return ApplyColorInternal(source, rScale, gScale, bScale, false);
         }
 
         private static Bitmap ApplyMultiThread(Bitmap source, byte rScale, byte gScale, byte bScale)
         {
+            // Multi mode: внутри обработки используем Parallel.For (несколько потоков CPU).
             return ApplyColorInternal(source, rScale, gScale, bScale, true);
         }
 
         private static Bitmap ApplyColorInternal(Bitmap source, byte rScale, byte gScale, byte bScale, bool parallel)
         {
-            Bitmap src = EnsureArgb(source);
-            Bitmap dst = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb);
-            Rectangle rect = new Rectangle(0, 0, src.Width, src.Height);
+            PreparedSource prepared = PrepareSource(source);
+            byte[] dstBytes = ProcessPixels(prepared.SourceBytes, prepared.Width, prepared.Height, prepared.Stride, rScale, gScale, bScale, parallel);
+            return BuildBitmapFromBytes(prepared.Width, prepared.Height, dstBytes);
+        }
 
+        private static PreparedSource PrepareSource(Bitmap source)
+        {
+            Bitmap src = EnsureArgb(source);
+            Rectangle rect = new Rectangle(0, 0, src.Width, src.Height);
             BitmapData srcData = src.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            BitmapData dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
             try
             {
-                int bytes = Math.Abs(srcData.Stride) * src.Height;
+                int stride = Math.Abs(srcData.Stride);
+                int bytes = stride * src.Height;
                 byte[] srcBytes = new byte[bytes];
-                byte[] dstBytes = new byte[bytes];
-
                 Marshal.Copy(srcData.Scan0, srcBytes, 0, bytes);
-
-                Action<int> processRow = y =>
-                {
-                    int rowStart = y * srcData.Stride;
-                    for (int x = 0; x < src.Width; x++)
-                    {
-                        int i = rowStart + x * 4;
-                        byte b = srcBytes[i + 0];
-                        byte g = srcBytes[i + 1];
-                        byte r = srcBytes[i + 2];
-                        byte a = srcBytes[i + 3];
-
-                        dstBytes[i + 0] = (byte)(b * bScale / 255);
-                        dstBytes[i + 1] = (byte)(g * gScale / 255);
-                        dstBytes[i + 2] = (byte)(r * rScale / 255);
-                        dstBytes[i + 3] = a;
-                    }
-                };
-
-                if (parallel)
-                {
-                    Parallel.For(0, src.Height, processRow);
-                }
-                else
-                {
-                    for (int y = 0; y < src.Height; y++)
-                    {
-                        processRow(y);
-                    }
-                }
-
-                Marshal.Copy(dstBytes, 0, dstData.Scan0, bytes);
+                return new PreparedSource(src.Width, src.Height, stride, srcBytes);
             }
             finally
             {
                 src.UnlockBits(srcData);
-                dst.UnlockBits(dstData);
                 if (!ReferenceEquals(src, source))
                 {
                     src.Dispose();
                 }
             }
+        }
+
+        private static byte[] ProcessPixels(byte[] srcBytes, int width, int height, int stride, byte rScale, byte gScale, byte bScale, bool parallel)
+        {
+            byte[] dstBytes = new byte[srcBytes.Length];
+
+            Action<int> processRow = y =>
+            {
+                int rowStart = y * stride;
+                for (int x = 0; x < width; x++)
+                {
+                    int i = rowStart + x * 4;
+                    byte b = srcBytes[i + 0];
+                    byte g = srcBytes[i + 1];
+                    byte r = srcBytes[i + 2];
+                    byte a = srcBytes[i + 3];
+
+                    dstBytes[i + 0] = (byte)(b * bScale / 255);
+                    dstBytes[i + 1] = (byte)(g * gScale / 255);
+                    dstBytes[i + 2] = (byte)(r * rScale / 255);
+                    dstBytes[i + 3] = a;
+                }
+            };
+
+            if (parallel)
+            {
+                Parallel.For(0, height, processRow);
+            }
+            else
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    processRow(y);
+                }
+            }
+
+            return dstBytes;
+        }
+
+        private static byte[] ProcessPixelsRawThreads(byte[] srcBytes, int width, int height, int stride, byte rScale, byte gScale, byte bScale)
+        {
+            byte[] dstBytes = new byte[srcBytes.Length];
+            int threadCount = Math.Min(Environment.ProcessorCount, Math.Max(1, height));
+            Thread[] workers = new Thread[threadCount];
+
+            for (int threadIndex = 0; threadIndex < threadCount; threadIndex++)
+            {
+                int startRow = threadIndex * height / threadCount;
+                int endRow = (threadIndex + 1) * height / threadCount;
+
+                workers[threadIndex] = new Thread(delegate()
+                {
+                    for (int y = startRow; y < endRow; y++)
+                    {
+                        int rowStart = y * stride;
+                        for (int x = 0; x < width; x++)
+                        {
+                            int i = rowStart + x * 4;
+                            byte b = srcBytes[i + 0];
+                            byte g = srcBytes[i + 1];
+                            byte r = srcBytes[i + 2];
+                            byte a = srcBytes[i + 3];
+
+                            dstBytes[i + 0] = (byte)(b * bScale / 255);
+                            dstBytes[i + 1] = (byte)(g * gScale / 255);
+                            dstBytes[i + 2] = (byte)(r * rScale / 255);
+                            dstBytes[i + 3] = a;
+                        }
+                    }
+                });
+            }
+
+            for (int i = 0; i < threadCount; i++)
+            {
+                workers[i].Start();
+            }
+
+            for (int i = 0; i < threadCount; i++)
+            {
+                workers[i].Join();
+            }
+
+            return dstBytes;
+        }
+
+        private static Bitmap BuildBitmapFromBytes(int width, int height, byte[] dstBytes)
+        {
+            Bitmap dst = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            Rectangle rect = new Rectangle(0, 0, width, height);
+            BitmapData dstData = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int bytes = Math.Abs(dstData.Stride) * height;
+                Marshal.Copy(dstBytes, 0, dstData.Scan0, Math.Min(bytes, dstBytes.Length));
+            }
+            finally
+            {
+                dst.UnlockBits(dstData);
+            }
 
             return dst;
+        }
+
+        private struct PreparedSource
+        {
+            public PreparedSource(int width, int height, int stride, byte[] sourceBytes)
+            {
+                Width = width;
+                Height = height;
+                Stride = stride;
+                SourceBytes = sourceBytes;
+            }
+
+            public int Width { get; }
+            public int Height { get; }
+            public int Stride { get; }
+            public byte[] SourceBytes { get; }
         }
 
         private static Bitmap EnsureArgb(Bitmap source)
@@ -356,9 +499,6 @@ namespace Lab5ColorCompare
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            renderCts.Cancel();
-            renderCts.Dispose();
-
             Image old = pictureBox.Image;
             if (old != null)
             {

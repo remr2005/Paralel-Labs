@@ -59,13 +59,13 @@ void ThreadWithResources2()
     ConsoleColor color = ConsoleColor.Green;
 
     PrintColored("Поток " + threadId + " начал работу", color);
-    lock (resource1)
+    lock (resource2)
     {
         PrintColored("Поток " + threadId + " захватил resource1", color);
         Thread.Sleep(50);
         PrintColored("Поток " + threadId + " пытается захватить resource2...", color);
 
-        lock (resource2)
+        lock (resource1)
         {
             PrintColored("Поток " + threadId + " захватил resource2", color);
             DoWork(threadId, color);
